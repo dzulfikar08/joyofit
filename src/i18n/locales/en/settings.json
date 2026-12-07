@@ -908,7 +908,11 @@
       "valuePro": "Pro"
     },
     "koneksi": "Through MCP, read-only, Pro only",
-    "coach": "Daily advice, training plans, exercise library"
+    "coach": "Daily advice, training plans, exercise library",
+    "search": {
+      "placeholder": "Search settings",
+      "empty": "Nothing matches \"{{query}}\". Try another word, like \"background\" or \"notifications\"."
+    }
   },
   "account": {
     "signOutTitle": "Sign out of JoyoRogo?",

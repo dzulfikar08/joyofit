@@ -896,7 +896,11 @@
       "valuePro": "Pro"
     },
     "koneksi": "Lewat MCP, hanya baca, khusus Pro",
-    "coach": "Saran harian, rencana latihan, perpustakaan latihan"
+    "coach": "Saran harian, rencana latihan, perpustakaan latihan",
+    "search": {
+      "placeholder": "Cari pengaturan",
+      "empty": "Tidak ada yang cocok dengan \"{{query}}\". Coba kata lain, misalnya \"latar belakang\" atau \"notifikasi\"."
+    }
   },
   "account": {
     "signOutTitle": "Keluar dari JoyoRogo?",
