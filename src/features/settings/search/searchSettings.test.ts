@@ -16,7 +16,7 @@ describe('settings index', () => {
   test('every key exists in every language', () => {
     const missing: string[] = [];
     for (const entry of SETTINGS_INDEX) {
-      const keys = [entry.title, entry.titleIos, ...entry.path, ...(entry.labels ?? []).map((l) => (typeof l === 'string' ? l : l.key))];
+      const keys = [entry.titleKey, entry.titleKeyIos, ...entry.path, ...(entry.labels ?? []).map((l) => (typeof l === 'string' ? l : l.key))];
       for (const key of keys) {
         if (!key) continue;
         for (const lng of LOCALES) if (!i18n.exists(key, { lng })) missing.push(`${lng} ${key} (${entry.id})`);

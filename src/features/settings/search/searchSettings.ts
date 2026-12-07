@@ -42,7 +42,7 @@ export function isVisible(entry: SettingsScreenEntry, ctx: Pick<SettingsSearchCo
 }
 
 function titleKey(entry: SettingsScreenEntry, os: Os): string {
-  return os === 'ios' && entry.titleIos ? entry.titleIos : entry.title;
+  return os === 'ios' && entry.titleKeyIos ? entry.titleKeyIos : entry.titleKey;
 }
 
 /** How well one token hits one text: 3 at the start of a word, 2 inside one, 0 not at all. */
@@ -65,7 +65,7 @@ interface Candidate {
 }
 
 function allLocales(key: string, os: Os, entry?: SettingsScreenEntry): string[] {
-  const keys = entry ? [titleKey(entry, os), entry.title] : [key];
+  const keys = entry ? [titleKey(entry, os), entry.titleKey] : [key];
   return [...new Set(LOCALES.flatMap((locale) => keys.map((k) => normalize(translate(locale, k)))))];
 }
 
@@ -76,7 +76,7 @@ function candidates(ctx: SettingsSearchContext): Candidate[] {
     if (!isVisible(entry, ctx)) continue;
     const screenTitle = translate(ctx.locale, titleKey(entry, ctx.os));
     const path = [root, ...entry.path.map((key) => translate(ctx.locale, key))];
-    const screenTexts = allLocales(entry.title, ctx.os, entry);
+    const screenTexts = allLocales(entry.titleKey, ctx.os, entry);
     const pathTexts = entry.path.flatMap((key) => allLocales(key, ctx.os));
     const terms = (entry.terms ?? []).map(normalize);
     out.push({
