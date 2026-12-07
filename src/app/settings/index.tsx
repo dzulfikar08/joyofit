@@ -2,14 +2,15 @@ import { useRouter, type Href } from 'expo-router';
 
 import { activeWatchName } from '@/features/device/watchName';
 import { shownName } from '@/features/device/shownName';
-import type { ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { SectionList, StyleSheet, View } from 'react-native';
+import { Platform, SectionList, StyleSheet, View } from 'react-native';
 
 import { authClient } from '@/cloud/auth';
 import { AppText } from '@/components/AppText';
 import { Avatar } from '@/components/Avatar';
 import { IconChip, type IconName } from '@/components/IconChip';
+import { Input } from '@/components/Input';
 import { groupedRowStyle, NavRow } from '@/components/NavRow';
 import { PageHeader, useContentPadding } from '@/components/Screen';
 import { GpsAssistNotice } from '@/features/device/GpsAssistNotice';
@@ -17,12 +18,14 @@ import { showsWatchUi } from '@/features/device/presence';
 import { useWatchPresence } from '@/features/device/useWatchPresence';
 import { linkLabel } from '@/features/device/linkState';
 import { HEALTH_STORE } from '@/features/sources/store';
+import { searchSettings } from '@/features/settings/search/searchSettings';
+import type { SettingsScreenEntry } from '@/features/settings/search/settingsIndex';
 import { useAccountDialogs } from '@/features/settings/useAccountDialogs';
 import { useByokAccess } from '@/features/ai/hooks';
 import { joyoAiDestination, OPEN_JOYO_AI } from '@/features/ai/open';
 import { hubStatusLine } from '@/features/ai/ui/status';
 import { useCoachAccess } from '@/features/coach/useCoachAccess';
-import { t as tOther } from '@/i18n';
+import { t as tOther, useLocale } from '@/i18n';
 import { useCloud } from '@/state/CloudProvider';
 import { useOnboarding } from '@/state/OnboardingProvider';
 import { useWatch } from '@/state/WatchProvider';
@@ -62,10 +65,13 @@ export default function SettingsScreen() {
   const { device, linkState, watches } = useWatch();
   const user = authClient.useSession().data?.user;
   const { askSignOut, askDelete, dialogs } = useAccountDialogs();
+  const locale = useLocale();
+  const [query, setQuery] = useState('');
 
   // Until the database has been read (null) the watch rows stay, so the list does not jump when it answers.
   const withWatch = presence === null || showsWatchUi(presence);
   const go = (href: Href) => () => router.push(href);
+  const openJoyoAi = () => router.navigate(joyoAiDestination({ settings: ai.settings, access: ai.access, coachAccess }), OPEN_JOYO_AI);
 
   // One row into the Watch hub (connected card, faces, alarms, routes live there); its subtitle is the watch's name and link state.
   const watchGroup: HubGroup = {
@@ -104,7 +110,7 @@ export default function SettingsScreen() {
         subtitle: hubStatusLine({ settings: ai.settings, access: ai.access, coachAccess }, ta),
         icon: 'chatbubbles',
         tint: 'link',
-        onPress: () => router.navigate(joyoAiDestination({ settings: ai.settings, access: ai.access, coachAccess }), OPEN_JOYO_AI),
+        onPress: () => openJoyoAi(),
       },
       // Every AI recipient and the person's yes or no, with withdraw (Apple 5.1.1(i), 5.1.2(i)): one tap from Settings.
       { key: 'ai-privacy', title: ta('screens.consent'), subtitle: ta('privacy.hubSubtitle'), icon: 'shield-checkmark', tint: 'link', onPress: go('/settings/ai-consent') },
@@ -201,9 +207,46 @@ export default function SettingsScreen() {
     ...(cloud.signedIn ? [accountGroup] : []),
   ].filter((group) => group.data.length > 0);
 
+  const open = (entry: SettingsScreenEntry) => {
+    switch (entry.action) {
+      case 'guide':
+        return guide.open();
+      case 'joyoAi':
+        return openJoyoAi();
+      case 'signOut':
+        return askSignOut();
+      case 'deleteAccount':
+        return askDelete();
+      default:
+        if (entry.href) router.push(entry.href as Href);
+    }
+  };
+
+  const searching = query.trim().length > 0;
+  const results = useMemo(
+    () =>
+      searching
+        ? searchSettings(query, { locale, os: Platform.OS === 'ios' ? 'ios' : 'android', withWatch, signedIn: cloud.signedIn })
+        : [],
+    [searching, query, locale, withWatch, cloud.signedIn],
+  );
+  const resultGroup: HubGroup = {
+    data: results.map((result) => ({
+      key: result.key,
+      title: result.title,
+      subtitle: result.subtitle,
+      icon: result.entry.icon,
+      tint: result.entry.tint,
+      destructive: result.entry.action === 'signOut' || result.entry.action === 'deleteAccount',
+      onPress: () => open(result.entry),
+    })),
+  };
+
   return (
     <SectionList
-      sections={groups}
+      sections={searching ? (results.length > 0 ? [resultGroup] : []) : groups}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       keyExtractor={(row) => row.key}
       style={{ backgroundColor: colors.background }}
       contentContainerStyle={padding}
@@ -212,7 +255,23 @@ export default function SettingsScreen() {
       ListHeaderComponent={
         <View style={styles.header}>
           <PageHeader title={t('index.title')} />
-          <GpsAssistNotice />
+          <Input
+            icon="search"
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t('hub.search.placeholder')}
+            accessibilityLabel={t('hub.search.placeholder')}
+            autoCorrect={false}
+            autoCapitalize="none"
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+          />
+          {searching ? null : <GpsAssistNotice />}
+          {searching && results.length === 0 ? (
+            <AppText muted style={styles.empty}>
+              {t('hub.search.empty', { query: query.trim() })}
+            </AppText>
+          ) : null}
         </View>
       }
       ListFooterComponent={<>{dialogs}</>}
@@ -246,4 +305,5 @@ const styles = StyleSheet.create({
   header: { gap: spacing.sm },
   groupTitle: { paddingTop: spacing.lg, paddingBottom: spacing.sm },
   groupGap: { height: spacing.lg },
+  empty: { paddingTop: spacing.lg },
 });
