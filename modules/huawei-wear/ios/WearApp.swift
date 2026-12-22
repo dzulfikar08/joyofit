@@ -66,8 +66,17 @@ public enum WearApp {
             weatherLocation: weatherLocationSource,
             liveGps: liveGpsSource,
             familySecrets: KeychainSecretStore(),
-            familyBackground: familyBackground
+            familyBackground: familyBackground,
+            phoneState: {
+                var lowPower = false
+                #if os(iOS)
+                lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                #endif
+                return DisconnectLog.phoneState(background: AppActivity.shared.inBackground, lowPower: lowPower, bluetoothOn: central.state == .poweredOn)
+            }
         )
+        // Start following the app's foreground state now, so the first disconnect row already knows it.
+        _ = AppActivity.shared
         // Bluetooth coming back on is the moment a waiting background connect can be retried.
         _ = central.addObserver { state in
             if state == .poweredOn { runtime.controller.nudge(reset: true) }
@@ -77,6 +86,29 @@ public enum WearApp {
         #endif
         return runtime
     }()
+
+    /// Whether the app is in the background, kept from UIKit's notifications so any thread can read it (`applicationState` is main-thread only).
+    final class AppActivity: @unchecked Sendable {
+        static let shared = AppActivity()
+        private let lock = NSLock()
+        private var background = false
+        private var tokens: [NSObjectProtocol] = []
+
+        private init() {
+            #if canImport(UIKit)
+            let center = NotificationCenter.default
+            tokens.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in self?.set(true) })
+            tokens.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in self?.set(false) })
+            // A launch by iOS for Bluetooth (state restoration) starts in the background and posts no notification.
+            if Thread.isMainThread {
+                background = MainActor.assumeIsolated { UIApplication.shared.applicationState == .background }
+            }
+            #endif
+        }
+
+        private func set(_ value: Bool) { lock.lock(); background = value; lock.unlock() }
+        var inBackground: Bool { lock.lock(); defer { lock.unlock() }; return background }
+    }
 
     #if canImport(HealthKit)
     public static let health = HealthExporter(

@@ -51,6 +51,10 @@ public final class WearLink: @unchecked Sendable {
     private let phoneModel: String
     /// Clock for the sync window; tests replace it.
     private let now: @Sendable () -> Date
+    /// What the phone was doing (app in background, Low Power Mode, Bluetooth off), for the rows of `disconnects`.
+    private let phoneState: @Sendable () -> String
+    /// Links that ended on their own or never opened, kept across restarts for the support report.
+    public let disconnects: DisconnectLog
 
     private let lock = NSLock()
     private var current: Connection?
@@ -88,7 +92,9 @@ public final class WearLink: @unchecked Sendable {
         gate: BluetoothGate,
         phoneModel: String,
         transportFactory: @escaping TransportFactory,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        disconnects: DisconnectLog = DisconnectLog(),
+        phoneState: @escaping @Sendable () -> String = { "" }
     ) {
         self.events = events
         self.settings = settings
@@ -98,7 +104,11 @@ public final class WearLink: @unchecked Sendable {
         self.phoneModel = phoneModel
         self.transportFactory = transportFactory
         self.now = now
+        self.disconnects = disconnects
+        self.phoneState = phoneState
     }
+
+    private var nowMs: Int64 { Int64(now().timeIntervalSince1970 * 1000) }
 
     // MARK: connection record
 
@@ -117,6 +127,8 @@ public final class WearLink: @unchecked Sendable {
         var closed = false
         var closeCause: WearError?
         var info: WatchDeviceInfo?
+        /// Wall clock (ms) when the link reached `connected`, for how long a dropped link had held.
+        var connectedAtMs: Int64 = 0
         var handle: LinkHandle?
         /// True while a background connect waits for the watch: the state stays `disconnected` until the OS link is up.
         var waiting = false
@@ -313,6 +325,7 @@ public final class WearLink: @unchecked Sendable {
             let lost: Bool = lock.locked {
                 if connection.closed || current !== connection { return true }
                 connection.info = info
+                connection.connectedAtMs = nowMs
                 _lastDeviceInfo = info
                 _lastCaps = connection.caps
                 connection.handle = LinkHandle(address: address, session: session, caps: connection.caps, operationLock: connection.operationLock)
@@ -320,6 +333,7 @@ public final class WearLink: @unchecked Sendable {
                 return false
             }
             if lost { throw WearError(.disconnected, "Disconnected while connecting") }
+            disconnects.linkOpened(atMs: nowMs)
 
             rememberWatch(address: address, name: finalName, info: info)
             events.state(.connected, error: nil)
@@ -411,6 +425,7 @@ public final class WearLink: @unchecked Sendable {
             return true
         }
         guard first else { return }
+        recordLoss(connection, cause: cause, error: error)
 
         connection.ready.complete(.failure(cause))
         if let session = connection.session {
@@ -429,6 +444,22 @@ public final class WearLink: @unchecked Sendable {
         }
         // A background connect that never got past the wait never reported a state: there is nothing to take back.
         if wasCurrent && report && !wasWaiting { events.state(.disconnected, error: error) }
+    }
+
+    /// An established link that ended on its own (`error` set), or an attempt that never connected, goes in `disconnects`; any end of an
+    /// established link clears the open-link marker, so only a process that ends with the link up leaves one behind.
+    private func recordLoss(_ connection: Connection, cause: WearError, error: String?) {
+        let (established, connectedAt): (Bool, Int64) = lock.locked { (connection.info != nil, connection.connectedAtMs) }
+        if established { disconnects.linkClosed() }
+        guard error != nil else { return }
+        let at = nowMs
+        disconnects.record(
+            kind: established ? .dropped : .failed,
+            heldMs: established ? max(0, at - connectedAt) : nil,
+            phone: phoneState(),
+            reason: established ? cause.message : "[\(cause.code.rawValue)] \(cause.message)",
+            atMs: at
+        )
     }
 
     private func setState(_ connection: Connection, _ next: LinkState) throws {
@@ -479,6 +510,7 @@ public final class WearLink: @unchecked Sendable {
                 throw error
             }
         }
+        disconnects.linkAlive(atMs: nowMs)
         events.syncComplete(summary)
         return summary
     }

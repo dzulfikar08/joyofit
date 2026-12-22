@@ -137,7 +137,9 @@ public final class WearRuntime: @unchecked Sendable {
         agpsDefaults: UserDefaults? = nil,
         agpsSource: AgpsSource? = nil,
         agpsCache: AgpsCache? = nil,
-        agpsOnline: @escaping @Sendable () -> Bool = AgpsReachability.isOnline
+        agpsOnline: @escaping @Sendable () -> Bool = AgpsReachability.isOnline,
+        disconnects: DisconnectLog = DisconnectLog(),
+        phoneState: @escaping @Sendable () -> String = { "" }
     ) {
         self.settings = settings
         self.syncStore = syncStore
@@ -148,8 +150,10 @@ public final class WearRuntime: @unchecked Sendable {
         fanOut.runtime = self
         link = WearLink(
             events: fanOut, settings: settings, syncStore: syncStore, deviceStore: deviceStore, gate: gate, phoneModel: phoneModel,
-            transportFactory: transportFactory, now: now
+            transportFactory: transportFactory, now: now, disconnects: disconnects, phoneState: phoneState
         )
+        // A link the previous process still held when it ended (iOS stopped it, a crash, a swipe up) becomes a row of the report.
+        disconnects.recoverUnclosed(nowMs: Int64(now().timeIntervalSince1970 * 1000))
         controller = BackgroundController(runtime: self, expiring: expiring, clock: clock)
         features = PhoneFeatures(link: link, events: fanOut)
         notifications = WatchNotifications(link: link, events: fanOut)
@@ -406,6 +410,11 @@ public final class WearRuntime: @unchecked Sendable {
         var identifiers = [String]()
         if let a = settings.watchAddress { identifiers.append(a) }
         if let a = device?.address { identifiers.append(a) }
+        let disconnects = link.disconnects.entries()
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let format: (Int64) -> String = { stamp.string(from: Date(timeIntervalSince1970: Double($0) / 1000)) }
         return SupportReport.build(
             environment: environment,
             watchName: link.lastAttemptName ?? settings.watchName,
@@ -415,10 +424,22 @@ public final class WearRuntime: @unchecked Sendable {
             caps: link.lastCaps,
             transport: .le,
             identifiers: identifiers,
+            connection: [connectionLine()] + DisconnectLog.lines(Array(disconnects.suffix(WearRuntime.recentDisconnects)), stamp: format),
+            // The summary has the latest rows; when more were kept, the log part carries all of them.
+            disconnectLog: disconnects.count > WearRuntime.recentDisconnects ? DisconnectLog.lines(disconnects, stamp: format) : [],
             extraSummary: weather.supportSummary(caps: link.lastCaps)
                 + notificationFilter.supportSummary(caps: link.lastCaps)
                 + [SupportReport.nightHrvLine(listed: settings.autoStressListed, enabled: settings.stressEnabled)]
         )
+    }
+
+    static let recentDisconnects = 5
+
+    /// What decides whether the link survives with the app in the background: background mode, auto-reconnect and the sync interval.
+    private func connectionLine() -> String {
+        "Background mode: \(settings.backgroundEnabled ? "on" : "off (the link closes when iOS suspends the app)"), "
+            + "controller \(controller.isRunning ? "running" : "not running"), "
+            + "auto-reconnect \(paused ? "paused after Disconnect in the app" : "active"), sync every \(settings.syncIntervalMinutes) min"
     }
 
     // MARK: link actions from the app

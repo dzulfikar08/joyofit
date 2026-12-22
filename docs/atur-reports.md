@@ -17,7 +17,7 @@ Only after the person taps **Send** in the form (`AturReportForm`):
 | `report_id`, watch, model, support level, app, build (version + native build + OTA id), phone, product, transport, link state, created, locale, log line count | Context block (`extra`) |
 | Email (optional, filled from the JoyoRogo account, editable) and the JoyoRogo account id and name when signed in | reporter line + `feedback_meta` |
 
-The disconnect history and the latest disconnects are in the summary (right after `Link:`) and in the attachment. Bluetooth addresses and the serial number are redacted on the phone by `SupportReport` before anything leaves it.
+The disconnect history and the latest disconnects are in the summary (right after `Link:`) and in the attachment. On iOS (`DisconnectLog.swift`, UserDefaults suite `joyofit_disconnects`, 30 rows) the rows are links lost, connects that failed, and **app stopped while connected**: the process ended with the link up (iOS ended the suspended app, a crash, a swipe up), found at the next launch from a marker the open link leaves and dated at the last time it was seen up (connect or the last sync). Before 2026-12-22 iOS reports had none of this, so a drop only showed if the report was sent within the log's last hour. Bluetooth addresses and the serial number are redacted on the phone by `SupportReport` before anything leaves it.
 
 The report is filed as `kind: "bug"`, `source: "native"`. The email is **unverified** in Atur's terms (no identify signature): the issue shows "submitted without verification", it creates no customer or ticket, and staff write back by email from the address on the issue. Verifying it would need a server of ours to sign `id:email` with the board's identify secret; not built.
 

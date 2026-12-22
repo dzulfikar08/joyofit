@@ -219,6 +219,12 @@ claims to have reached the watch unless it did.
   `HKMetadataKeySyncIdentifier`/`SyncVersion` so a re-export replaces instead of duplicating (the counterpart of Health Connect's
   `clientRecordId`). Sleep has no session record, so the writer removes this app's overlapping sleep samples first. JoyoFit never reads Health.
 
+- **Disconnect history** (`DisconnectLog.swift`, port of `DisconnectLog.kt`): `WearLink.teardown` records a link that ended on its own and a
+  connect that failed (a failure repeated the same way is one row with a count), with how long the link held and the phone's state (app in
+  background, Low Power Mode, Bluetooth off; `WearApp.AppActivity` follows UIKit's background notifications). iOS-only row: the process ended
+  with the link up, recovered at the next `WearRuntime` start. The support report puts the latest 5 after `Link:` with a `Background mode:` line,
+  and all 30 above the log. Native change: needs a store build.
+
 ## Commands
 
 ```bash

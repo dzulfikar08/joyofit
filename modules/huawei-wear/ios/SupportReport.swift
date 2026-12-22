@@ -137,6 +137,11 @@ public enum SupportReport {
         transport: ModelTransport? = .le,
         identifiers: [String] = [],
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        /// Lines about why the link may drop (background mode, the latest disconnects), right after `Link:` so the cut of the GitHub issue
+        /// link (it keeps only the start of the summary) never loses them.
+        connection: [String] = [],
+        /// Every kept disconnect row, at the top of the log part: the summary holds only the latest few.
+        disconnectLog: [String] = [],
         extraSummary: [String] = []
     ) -> [String: Any] {
         let serial = device?.serialNumber
@@ -164,6 +169,7 @@ public enum SupportReport {
         }
         summary.append("Transport: \(transport?.label ?? "none yet")")
         summary.append("Link: \(linkState)")
+        summary.append(contentsOf: connection)
         if let commands = caps?.supportedCommands, !commands.isEmpty {
             summary.append("Supported commands (last connect, service: commands):")
             for service in commands.keys.sorted() {
@@ -176,7 +182,9 @@ public enum SupportReport {
         // The last line has no trailing newline in the Kotlin builder.
         let summaryText = summary.joined(separator: "\n") + "\nBluetooth addresses and the serial number are left out."
 
-        var text = ["Log, oldest first (\(log.count) lines):"]
+        var text = disconnectLog
+        if !disconnectLog.isEmpty { text.append("") }
+        text.append("Log, oldest first (\(log.count) lines):")
         var previous: Int?
         for line in log {
             if let previous, line.seq > previous + 1 { text.append("... \(line.seq - previous - 1) lines left out ...") }

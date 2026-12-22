@@ -74,11 +74,13 @@ final class WearLinkTests: XCTestCase {
     private var events: RecordingEvents!
     private var settings: WearSettings!
     private var transports: TransportLog!
+    private var disconnects: DisconnectLog!
 
     override func setUp() {
         events = RecordingEvents()
         settings = WearSettings(defaults: ephemeralDefaults())
         transports = TransportLog()
+        disconnects = DisconnectLog(defaults: ephemeralDefaults())
     }
 
     private func makeLink(_ behavior: FakeTransport.Behavior, gate: BluetoothGate = AlwaysReadyGate()) -> WearLink {
@@ -90,8 +92,27 @@ final class WearLinkTests: XCTestCase {
                 let t = FakeTransport(behavior, request: request, delegate: delegate)
                 log.add(t)
                 return t
-            }
+            },
+            disconnects: disconnects,
+            phoneState: { "app in background" }
         )
+    }
+
+    func testAFailedConnectIsKeptForTheReportAndRepeatsCountOnOneRow() async {
+        let link = makeLink(.failConnect(WearError(.connectFailed, "Peripheral did not connect")))
+        for _ in 0..<3 {
+            do {
+                _ = try await link.connect(watch)
+                XCTFail("expected the connect to fail")
+            } catch {}
+        }
+        let rows = disconnects.entries()
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.kind, .failed)
+        XCTAssertEqual(rows.first?.count, 3)
+        XCTAssertNil(rows.first?.heldMs)
+        XCTAssertEqual(rows.first?.phone, "app in background")
+        XCTAssertEqual(rows.first?.reason, "[ERR_CONNECT_FAILED] Peripheral did not connect")
     }
 
     func testAnInvalidAddressIsRejectedBeforeAnythingElse() async {
