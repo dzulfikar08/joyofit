@@ -4,14 +4,14 @@
  *
  *   bun scripts/dev-build.ts                    iOS simulator: reuse or build, install, start Metro, open the app
  *   bun scripts/dev-build.ts android            the same on the connected Android phone or emulator
- *   bun scripts/dev-build.ts ios --device       the same on the connected iPhone (see --allow-signing)
+ *   bun scripts/dev-build.ts ios --device       the same on the connected iPhone (docs/dev-build.md, "On an iPhone")
  *
  *   --status          print the key and whether a saved build matches; build nothing
  *   --build-only      reuse or build, do not install or start anything
  *   --no-start        install, but do not start Metro
  *   --rebuild         build even when a saved build matches
  *   --no-ccache       compile without ccache
- *   --allow-signing   iPhone only: let Xcode create the dev app ids and profiles in the Apple account
+ *   --allow-signing   iPhone only: let Xcode register app ids, make profiles and add the connected iPhone in the Apple account
  *   --simulator <s>   name or udid (default: the first iPhone `simctl` lists)
  *   --port <n>        Metro port (default 8081)
  *   --jobs <n>        parallel compile jobs (default: half of the cores)
@@ -85,7 +85,7 @@ async function run(cmd: string[], { cwd = ROOT, env, log }: RunOptions = {}): Pr
   if (code === 0) return;
   if (log) {
     const lines = readFileSync(log, 'utf8').split('\n');
-    const errors = lines.filter((line) => /error:|\*\* BUILD FAILED|What went wrong/.test(line));
+    const errors = lines.filter((line) => /(^|: )(fatal )?error: |errSec|nonzero exit code|\*\* BUILD FAILED|What went wrong/.test(line));
     console.error((errors.length ? errors : lines).slice(-25).join('\n'));
   }
   throw new Error(`${cmd[0]} failed${log ? `; full log: ${log}` : ''}`);
@@ -179,6 +179,14 @@ async function stage(key: string): Promise<void> {
   await run(['bun', 'install'], { cwd: WORK, log: join(CACHE, 'install.log') });
 }
 
+/** The App Store Connect key scripts/ios/mac-build.sh signs with, same variables; without it Xcode uses the account it is signed in to. */
+function ascKey(): string[] {
+  const id = process.env.ASC_KEY_ID ?? 'BUU2CPKLGM';
+  const issuer = process.env.ASC_ISSUER_ID ?? '9e34111d-e39f-4122-9000-6eb4628fe9b9';
+  const path = process.env.ASC_KEY_PATH ?? join(homedir(), `.appstoreconnect/private_keys/AuthKey_${id}.p8`);
+  return existsSync(path) ? ['-authenticationKeyPath', path, '-authenticationKeyID', id, '-authenticationKeyIssuerID', issuer] : [];
+}
+
 async function build(key: string): Promise<string> {
   const ccache = !flags.has('--no-ccache') && read(['ccache', '--version']) !== '';
   // These change the ccache key of every file, and shells differ in them (/usr/bin/python3 sets CPATH and SDKROOT, for one).
@@ -200,7 +208,7 @@ async function build(key: string): Promise<string> {
     const scheme = workspace.replace('.xcworkspace', '');
     const sdk = target === 'simulator' ? 'iphonesimulator' : 'iphoneos';
     const derived = join(WORK, 'DerivedData');
-    const signing = flags.has('--allow-signing') ? ['-allowProvisioningUpdates'] : [];
+    const signing = flags.has('--allow-signing') ? ['-allowProvisioningUpdates', ...ascKey()] : [];
     // React Native's ccache setting reaches the widget target too, which has no pods and so no REACT_NATIVE_PATH to find the wrapper.
     const wrapper = ccache ? [`REACT_NATIVE_PATH=${join(WORK, 'node_modules/react-native')}`] : [];
     // nice: the person keeps working on this machine.
@@ -273,7 +281,7 @@ async function install(app: string, key: string): Promise<(url: string) => Promi
   if (target === 'device') {
     const id = iphone();
     await run(['xcrun', 'devicectl', 'device', 'install', 'app', '--device', id, app]);
-    return (url) => run(['xcrun', 'devicectl', 'device', 'process', 'launch', '--terminate-existing', '--device', id, DEV_ID, '--initialUrl', url]);
+    return (url) => run(['xcrun', 'devicectl', 'device', 'process', 'launch', '--terminate-existing', '--device', id, DEV_ID, '--', '--initialUrl', url]);
   }
   const id = simulator();
   await run(['xcrun', 'simctl', 'bootstatus', id, '-b'], { log: join(CACHE, 'simulator.log') });

@@ -71,7 +71,7 @@ Its id is `com.joyodigitama.joyofit.dev`, so it has its own data and installs ne
 
 | | In the dev app |
 | --- | --- |
-| Sign in with Apple | refused by the JoyoRogo server until the dev id is in its list of iOS bundle ids. On iOS there is no other sign-in |
+| Sign in with Apple | works once the JoyoRogo server with the dev id in `APPLE_BUNDLE_IDS` is deployed (joyorogo PR #56), refused before. On iOS there is no other sign-in |
 | Google sign-in (Android) | the native picker fails (package and debug key are not registered) and falls back to the browser |
 | Purchases | no products: they belong to the store id |
 | Push | none: the server sends to the store id; on Android `google-services.json` is left out. Local notifications work |
@@ -86,14 +86,18 @@ Its id is `com.joyodigitama.joyofit.dev`, so it has its own data and installs ne
 Test the refused parts with TestFlight or an internal Play build.
 
 **Store builds and Xcode 27.** The same setting is missing in `app.json`. `release-ios.yml` takes `latest-stable`; once the runner
-has Xcode 27, `mac-build.sh` stops the release with its scene check. Add `ios.enableSceneSupport` together with a store release: it moves
-the iOS runtimeVersion.
+has Xcode 27, `mac-build.sh` stops the release with its scene check. Add `ios.enableSceneSupport` together with a store release of
+both apps: it moves the runtimeVersion of iOS and of Android (measured 2026-12-26), so older installs stop getting OTA updates.
 
 ## On an iPhone
 
-Not tried yet. The first build needs two app ids in the Apple account (`com.joyodigitama.joyofit.dev` and `.dev.resttimer`) with development
-profiles; `--allow-signing` lets Xcode create them, so ask the owner first. Phone and Mac must be on the same network. The first
-time, open the app and allow the local network, then run the command again.
+Not run on a phone yet. The app id `com.joyodigitama.joyofit.dev` and its development profile exist since 2026-12-26 (valid one year); the
+widget uses the team's wildcard profile. A phone that is not in the Apple account yet, or an expired profile, needs one build with
+`--allow-signing`: Xcode then registers the connected phone and renews the profiles, with the App Store Connect key of `scripts/ios/mac-build.sh`.
+
+- Xcode takes the signing certificate from any keychain in the search list (`security list-keychains`). When that keychain is locked, a
+  password prompt opens and the build waits for it. Unlock it first: `security unlock-keychain ~/Library/Keychains/login.keychain-db`.
+- Phone and Mac must be on the same network. The first time, open the app and allow the local network, then run the command again.
 
 ## Clean up
 
