@@ -9,7 +9,11 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join } from 'node:path';
 
 const manifest = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-if (manifest.fontconfig) process.env.FONTCONFIG_FILE = manifest.fontconfig;
+if (manifest.fontconfig) {
+  process.env.FONTCONFIG_FILE = manifest.fontconfig;
+  // On macOS Pango asks CoreText for fonts by default, which does not know the app's fonts and draws the text in another one.
+  process.env.PANGOCAIRO_BACKEND = 'fontconfig';
+}
 const { default: sharp } = await import('sharp');
 
 for (const job of manifest.jobs ?? []) {

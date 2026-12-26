@@ -15,6 +15,7 @@ Use `bunx` instead of `npx` if the project uses bun (`bun.lock` present).
 ```bash
 npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — resolves SDK-compatible versions
 npx expo start              # start the dev server
+bun scripts/dev-build.ts    # JoyoFit Dev on the simulator; rebuilds only when native code changed (docs/dev-build.md)
 npx expo lint               # lint
 npx tsrs --noEmit           # typecheck (tsrs, not tsc: see docs/ci-release.md "Typecheck")
 npx expo-doctor             # diagnose dependency and config issues

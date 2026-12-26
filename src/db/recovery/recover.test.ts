@@ -1,4 +1,4 @@
-import { Database, type Statement } from 'bun:sqlite';
+import { constants, Database, type Statement } from 'bun:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,10 +26,20 @@ import {
 // bun:sqlite types its bindings as a closed union; the values the repair binds (numbers, text) are in it.
 const bind = (params: readonly unknown[]): never[] => [...params] as never[];
 
+/**
+ * bun:sqlite uses Apple's SQLite on macOS, which keeps the -wal and -shm files after the last close and cannot open a WAL database
+ * read-only without them. Turning that off, and never opening read-only, makes it behave as on Linux and in the app.
+ */
+function openFile(path: string): Database {
+  const db = new Database(path, { create: true });
+  db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 0);
+  return db;
+}
+
 class Conn implements RecoveryDb {
   readonly raw: Database;
   constructor(readonly path: string) {
-    this.raw = new Database(path, { create: true });
+    this.raw = openFile(path);
   }
   private run<T>(sql: string, how: (statement: Statement) => T): T {
     const statement = this.raw.prepare(sql);
@@ -150,24 +160,24 @@ async function populate(name = 'joyofit.db'): Promise<void> {
   copyFileSync(join(templateDir, 'template.db'), at(name));
 }
 
-const pageSizeOf = (file: string): number => {
-  const probe = new Database(file, { readonly: true });
+/** Rows of one query on its own connection. The statement is finalized first: a connection with a live one stays open after `close()`. */
+function query<T = Record<string, unknown>>(file: string, sql: string, ...params: string[]): T[] {
+  const db = openFile(file);
+  const statement = db.prepare<T, string[]>(sql);
   try {
-    return probe.prepare<{ page_size: number }, []>('PRAGMA page_size').get()?.page_size ?? 4096;
+    return statement.all(...params);
   } finally {
-    probe.close();
+    statement.finalize();
+    db.close();
   }
-};
+}
+
+const pageSizeOf = (file: string): number => query<{ page_size: number }>(file, 'PRAGMA page_size')[0]?.page_size ?? 4096;
 
 const rootPageOf = (file: string, sql: string, ...params: string[]): number => {
-  const probe = new Database(file, { readonly: true });
-  try {
-    const row = probe.prepare<{ rootpage: number }, string[]>(sql).get(...params);
-    if (!row) throw new Error(`no root page for ${params.join(' ')}`);
-    return row.rootpage;
-  } finally {
-    probe.close();
-  }
+  const [row] = query<{ rootpage: number }>(file, sql, ...params);
+  if (!row) throw new Error(`no root page for ${params.join(' ')}`);
+  return row.rootpage;
 };
 
 /** The leaf pages under page `root` of a b-tree, in key order (interior pages, table 0x05 or index 0x02, list their children first). */
@@ -206,23 +216,17 @@ function desyncIndex(file: string): void {
   writeFileSync(file, bytes);
 }
 
-const scalar = (name: string, sql: string): unknown => {
-  const db = new Database(at(name), { readonly: true });
-  try {
-    return Object.values(db.prepare<Record<string, unknown>, []>(sql).get() ?? {})[0];
-  } finally {
-    db.close();
-  }
-};
-const rowsOf = (name: string, sql: string): Record<string, unknown>[] => {
-  const db = new Database(at(name), { readonly: true });
-  try {
-    return db.prepare<Record<string, unknown>, []>(sql).all();
-  } finally {
-    db.close();
-  }
-};
+const rowsOf = (name: string, sql: string): Record<string, unknown>[] => query(at(name), sql);
+const scalar = (name: string, sql: string): unknown => Object.values(rowsOf(name, sql)[0] ?? {})[0];
 const count = (name: string, table: string): unknown => scalar(name, `SELECT COUNT(*) FROM ${table}`);
+const problemsOf = async (name: string): Promise<string[]> => {
+  const db = await makeEnv().open(name);
+  try {
+    return await integrityProblems(db);
+  } finally {
+    await db.closeAsync();
+  }
+};
 const files = () => readdirSync(dir).sort();
 
 beforeAll(async () => {
@@ -301,14 +305,9 @@ describe('a realistic database with damage in random pages of the small tables',
         const result = await recoverDatabase(makeEnv({ log: (line) => lines.push(line) }), 'joyofit.db', { canSwap });
         expect(['repaired', 'recreated']).toContain(result.kind);
         expect(lines.length).toBeGreaterThan(3);
-        const probe = new Database(at('joyofit.db'), { readonly: true });
-        try {
-          expect(probe.prepare<{ integrity_check: string }, []>('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
-          // Whatever lay in untouched tables is still there.
-          expect(probe.prepare<{ n: number }, []>('SELECT COUNT(*) AS n FROM gear_item').get()?.n).toBe(1);
-        } finally {
-          probe.close();
-        }
+        expect(rowsOf('joyofit.db', 'PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }]);
+        // Whatever lay in untouched tables is still there.
+        expect(count('joyofit.db', 'gear_item')).toBe(1);
       });
     }
   }
@@ -389,7 +388,7 @@ describe('something writes into the file while it is being replaced', () => {
 describe('rows a damaged page decodes into', () => {
   /** The damaged file's own table is looser than the app's: NULL in workout_id, a repeated key, points of a workout that is gone. */
   function loosenAndPoison(file: string): void {
-    const raw = new Database(file);
+    const raw = openFile(file);
     raw.exec('PRAGMA legacy_alter_table = ON');
     raw.exec(`DROP INDEX workout_points_by_workout;
       ALTER TABLE workout_points RENAME TO wp_old;
@@ -399,7 +398,7 @@ describe('rows a damaged page decodes into', () => {
       CREATE INDEX workout_points_by_workout ON workout_points (workout_id, ts)`);
     raw.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     raw.close();
-    const again = new Database(file);
+    const again = openFile(file);
     again.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     for (let i = 0; i < 30; i++) again.exec(`INSERT INTO workout_points (workout_id, ts) VALUES (NULL, ${2_000_000_000 + i})`);
     for (let i = 0; i < 30; i++) again.exec(`INSERT INTO workout_points (workout_id, ts) VALUES (99999, ${2_100_000_000 + i})`);
@@ -423,7 +422,7 @@ describe('rows a damaged page decodes into', () => {
     // Everything of the other leaves of the table is there (one leaf of about a hundred rows is gone).
     expect(count('joyofit.db', 'workout_points')).toBeGreaterThan(POINT_ROWS - 400);
     expect(count('joyofit.db', 'workouts')).toBe(WORKOUTS);
-    expect(await integrityProblems(await makeEnv().open('joyofit.db'))).toEqual([]);
+    expect(await problemsOf('joyofit.db')).toEqual([]);
   });
 });
 
@@ -510,7 +509,7 @@ describe('recoverDatabase', () => {
     await populate();
     const pages = leafPages(at('joyofit.db'), 'workout_points');
     breakPage(at('joyofit.db'), pages[Math.floor(pages.length / 2)]);
-    expect(await integrityProblems(await makeEnv().open('joyofit.db'))).not.toEqual([]);
+    expect(await problemsOf('joyofit.db')).not.toEqual([]);
     const original = readFileSync(at('joyofit.db'));
     const triggersBefore = rowsOf('joyofit.db', `SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`);
     expect(triggersBefore.length).toBeGreaterThan(0);
@@ -534,7 +533,7 @@ describe('recoverDatabase', () => {
     expect(scalar('joyofit.db', `SELECT name FROM device`)).toBe('Watch GT');
     expect(scalar('joyofit.db', `SELECT name FROM gear_item`)).toBe('Road shoes');
     // A sound database, at the app's schema version, with its triggers back.
-    expect(await integrityProblems(await makeEnv().open('joyofit.db'))).toEqual([]);
+    expect(await problemsOf('joyofit.db')).toEqual([]);
     expect(scalar('joyofit.db', 'PRAGMA user_version')).toBe(SCHEMA_VERSION);
     expect(rowsOf('joyofit.db', `SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`)).toEqual(triggersBefore);
     // The damaged file is kept byte for byte, and only that and the database are left.
@@ -545,19 +544,17 @@ describe('recoverDatabase', () => {
 
   it('copies the cloud bookkeeping the triggers keep as it was, not as the triggers would write it', async () => {
     await populate();
-    const stepsBefore = new Database(at('joyofit.db'), { readonly: true }).prepare('SELECT timestamp, rev FROM step_samples ORDER BY timestamp').all();
-    const cursorBefore = new Database(at('joyofit.db'), { readonly: true }).prepare('SELECT tbl, seq, uploaded FROM cloud_cursor ORDER BY tbl').all();
+    const stepsBefore = rowsOf('joyofit.db', 'SELECT timestamp, rev FROM step_samples ORDER BY timestamp');
+    const cursorBefore = rowsOf('joyofit.db', 'SELECT tbl, seq, uploaded FROM cloud_cursor ORDER BY tbl');
     breakPage(at('joyofit.db'), leafPages(at('joyofit.db'), 'workout_points')[3]);
 
     const result = await recoverDatabase(makeEnv(), 'joyofit.db');
 
     expect(result.kind).toBe('repaired');
-    const read = new Database(at('joyofit.db'), { readonly: true });
-    expect(read.prepare('SELECT timestamp, rev FROM step_samples ORDER BY timestamp').all()).toEqual(stepsBefore);
-    expect(read.prepare('SELECT tbl, seq, uploaded FROM cloud_cursor ORDER BY tbl').all()).toEqual(cursorBefore);
+    expect(rowsOf('joyofit.db', 'SELECT timestamp, rev FROM step_samples ORDER BY timestamp')).toEqual(stepsBefore);
+    expect(rowsOf('joyofit.db', 'SELECT tbl, seq, uploaded FROM cloud_cursor ORDER BY tbl')).toEqual(cursorBefore);
     // AUTOINCREMENT ids are not handed out twice.
-    expect(read.prepare(`SELECT seq FROM sqlite_sequence WHERE name = 'workouts'`).get()).toEqual({ seq: WORKOUTS });
-    read.close();
+    expect(scalar('joyofit.db', `SELECT seq FROM sqlite_sequence WHERE name = 'workouts'`)).toBe(WORKOUTS);
   });
 
   it('skips a damaged stretch of sparse keys without scanning them (step samples are keyed by unix seconds)', async () => {
@@ -605,13 +602,13 @@ describe('recoverDatabase', () => {
     expect(result.method).toBe('salvage');
     expect(result.lost).toBe(false);
     expect(count('joyofit.db', 'workout_points')).toBe(POINT_ROWS);
-    expect(await integrityProblems(await makeEnv().open('joyofit.db'))).toEqual([]);
+    expect(await problemsOf('joyofit.db')).toEqual([]);
   });
 
   it('only reindexes when the rows and an index disagree and every page is readable', async () => {
     await populate();
     desyncIndex(at('joyofit.db'));
-    const before = await integrityProblems(await makeEnv().open('joyofit.db'));
+    const before = await problemsOf('joyofit.db');
     expect(before.length).toBeGreaterThan(0);
     expect(before.join('\n')).toMatch(/index/);
 
@@ -622,7 +619,7 @@ describe('recoverDatabase', () => {
     expect(result.method).toBe('reindex');
     expect(result.lost).toBe(false);
     expect(count('joyofit.db', 'workout_points')).toBe(POINT_ROWS);
-    expect(await integrityProblems(await makeEnv().open('joyofit.db'))).toEqual([]);
+    expect(await problemsOf('joyofit.db')).toEqual([]);
     expect(files().filter((file) => file.includes('salvage') || file.includes('vacuum'))).toEqual([]);
   });
 
@@ -653,7 +650,7 @@ describe('recoverDatabase', () => {
     expect(readFileSync(at(result.keptAs)).toString().startsWith('this is not a database')).toBe(true);
     expect(scalar('joyofit.db', 'PRAGMA user_version')).toBe(SCHEMA_VERSION);
     expect(count('joyofit.db', 'workouts')).toBe(0);
-    expect(await integrityProblems(await makeEnv().open('joyofit.db'))).toEqual([]);
+    expect(await problemsOf('joyofit.db')).toEqual([]);
     expect(files().filter((file) => file.includes('salvage') || file.includes('vacuum'))).toEqual([]);
   });
 

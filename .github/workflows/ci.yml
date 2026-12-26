@@ -41,6 +41,8 @@ jobs:
       - run: bun scripts/i18n-check.ts
       - run: bunx tsrs --noEmit
       - run: bun test ./src/
+      # Among others: the dev client is not in package.json or app.json, so not in store builds (docs/dev-build.md).
+      - run: bun test ./scripts/dev-build/
       - run: node modules/huawei-wear/ios/scripts/check-api.mjs
       - name: "@joyofit/hwt"
         working-directory: packages/hwt
